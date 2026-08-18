@@ -1,0 +1,11 @@
+path: dataset/final_dataset
+
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: crack
+  1: debris
+  2: water
+  3: pavement_damage

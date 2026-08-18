@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Datasets
+dataset/
+*.zip
+
+# Videos
+videos/
+
+# Model weights
+*.pt
+*.onnx
+
+# Generated results
+results/
+
+# Environment / secrets
+.env
+.env.*
+
+# IDE
+.vscode/
+.idea/
