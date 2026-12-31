@@ -13,6 +13,11 @@ if str(APP_DIR) not in sys.path:
 import cv2
 import streamlit as st
 
+import threading
+import av
+from streamlit_webrtc import webrtc_streamer, VideoProcessorBase
+import torch
+
 try:
     from database import (
         create_tables,
@@ -51,7 +56,6 @@ try:
 except ImportError:
     REPORTLAB_AVAILABLE = False
 
-
 # ============================================================
 # 1. PROJECT PATHS
 # ============================================================
@@ -71,7 +75,6 @@ RESULTS_DIR.mkdir(
     parents=True,
     exist_ok=True
 )
-
 
 # ============================================================
 # INSPECTION HISTORY DATABASE
@@ -107,7 +110,6 @@ def calculate_health_score(counts):
         label = "CRITICAL"
 
     return score, label
-
 
 def save_inspection_history(
     summary,
@@ -161,11 +163,9 @@ def save_inspection_history(
 
         return score, label
 
-
 # Initialize database using database.py (This creates the correct schema with user_id)
 create_tables()
 create_admin()
-
 
 # ============================================================
 # 2. SETTINGS
@@ -174,6 +174,14 @@ create_admin()
 CONFIDENCE = 0.25
 IOU_THRESHOLD = 0.50
 IMAGE_SIZE = 960
+LIVE_CAMERA_CONFIDENCE = 0.25
+
+LIVE_CLASS_THRESHOLDS = {
+    "crack": 0.35,
+    "debris": 0.35,
+    "water": 0.50,
+    "pavement_damage": 0.40,
+}
 
 CLASS_NAMES = {
     0: "crack",
@@ -181,7 +189,6 @@ CLASS_NAMES = {
     2: "water",
     3: "pavement_damage",
 }
-
 
 # ============================================================
 # 3. PAGE CONFIG
@@ -193,7 +200,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="collapsed",
 )
-
 
 # ============================================================
 # 4. PDF REPORT GENERATOR
@@ -822,7 +828,7 @@ def build_pdf_report(summary: dict) -> bytes:
     story.append(
         Paragraph(
             "This report was generated automatically by "
-            "Runway.AI using the YOLO V4 computer vision model.",
+            "Runway.AI using the YOLO11n computer vision model.",
             small_style
         )
     )
@@ -846,7 +852,6 @@ def build_pdf_report(summary: dict) -> bytes:
     )
 
     return pdf_buffer.getvalue()
-
 
 # ============================================================
 # 5. NEUMORPHIC UI
@@ -889,7 +894,6 @@ body,
         "Segoe UI",
         sans-serif;
 }
-
 
 /* ==========================================================
    NAVIGATION
@@ -957,7 +961,6 @@ body,
         0 0 0 3px rgba(113, 128, 94, 0.12);
 }
 
-
 /* ==========================================================
    HERO
 ========================================================== */
@@ -1001,7 +1004,6 @@ body,
     margin-top: 18px;
 }
 
-
 /* ==========================================================
    SECTION TITLE
 ========================================================== */
@@ -1018,9 +1020,8 @@ body,
     margin-top: 45px;
     margin-bottom: 17px;
 
-    color: #676158;
+    color: #064E3B;
 }
-
 
 /* ==========================================================
    METRIC CARDS
@@ -1084,7 +1085,6 @@ body,
     font-size: 20px;
 }
 
-
 /* ==========================================================
    UPLOAD PANEL
 ========================================================== */
@@ -1102,7 +1102,6 @@ body,
         9px 9px 18px rgba(163, 157, 144, 0.36),
         -9px -9px 18px rgba(255, 255, 255, 0.78);
 }
-
 
 /* ==========================================================
    GENERAL PANEL
@@ -1131,7 +1130,6 @@ body,
 
     color: #24231F;
 }
-
 
 /* ==========================================================
    DEFECT ROW
@@ -1167,7 +1165,6 @@ body,
 
     color: #24231F;
 }
-
 
 /* ==========================================================
    STATUS
@@ -1209,7 +1206,6 @@ body,
     color: #3C3A34;
 }
 
-
 /* ==========================================================
    DETAILS
 ========================================================== */
@@ -1246,7 +1242,6 @@ body,
 
     text-align: right;
 }
-
 
 /* ==========================================================
    CONFIDENCE
@@ -1322,7 +1317,6 @@ body,
     border-radius: 20px;
 }
 
-
 /* ==========================================================
    STREAMLIT FILE UPLOADER
 ========================================================== */
@@ -1344,7 +1338,6 @@ body,
 
     border: none !important;
 }
-
 
 /* ==========================================================
    BUTTONS
@@ -1391,7 +1384,6 @@ body,
         inset -4px -4px 8px rgba(255, 255, 255, 0.70);
 }
 
-
 /* ==========================================================
    VIDEO
 ========================================================== */
@@ -1406,7 +1398,6 @@ body,
         -9px -9px 18px rgba(255, 255, 255, 0.76);
 }
 
-
 /* ==========================================================
    ALERTS
 ========================================================== */
@@ -1416,13 +1407,18 @@ body,
 
     border-radius: 16px !important;
 
-    background: #EDE9DF !important;
+    background: #D1FAE5 !important;
+
+    color: #24231F !important;
 
     box-shadow:
         inset 3px 3px 7px rgba(163, 157, 144, 0.20),
         inset -3px -3px 7px rgba(255, 255, 255, 0.65);
 }
 
+[data-testid="stAlert"] p {
+    color: #24231F !important;
+}
 
 /* ==========================================================
    PROGRESS BAR
@@ -1439,7 +1435,6 @@ body,
 
     border-radius: 20px;
 }
-
 
 /* ==========================================================
    FOOTER
@@ -1464,7 +1459,6 @@ body,
     font-size: 11px;
 }
 
-
 /* ==========================================================
    RESPONSIVE
 ========================================================== */
@@ -1479,9 +1473,30 @@ body,
     }
 }
 
+/* Inspection Mode label */
+[data-testid="stRadio"] label {
+    color: #24231F !important;
+}
+/* Inspection Mode + options */
+[data-testid="stRadio"] label {
+    color: #24231F !important;
+}
+/* Choose a video text */
+[data-testid="stFileUploader"] label {
+    color: #064E3B !important;
+}
+/* File uploader - dark emerald text */
+[data-testid="stFileUploader"] label,
+[data-testid="stFileUploader"] span,
+[data-testid="stFileUploader"] small {
+    color: #24231F !important;
+}
+[data-testid="stFileUploader"] button {
+    background: #FFFFFF !important;
+    color: white !important;
+}
 </style>
 """)
-
 
 # ============================================================
 # 6. VISUAL TOP NAVIGATION (Shows on all pages)
@@ -1520,13 +1535,12 @@ st.html("""
 
     <div class="hero-subtitle">
         Upload a runway inspection video and let the
-        V4 computer vision model analyze cracks, debris,
+        YOLO11n computer vision model analyze cracks, debris,
         water accumulation and pavement damage.
     </div>
 
 </div>
 """)
-
 
 # ============================================================
 # 8. MODEL CHECK
@@ -1535,7 +1549,7 @@ st.html("""
 if not MODEL_PATH.exists():
 
     st.error(
-        "V4 model not found."
+        "YOLO11n model not found."
     )
 
     st.code(
@@ -1543,7 +1557,6 @@ if not MODEL_PATH.exists():
     )
 
     st.stop()
-
 
 # ============================================================
 # 9. UPLOAD SECTION
@@ -1555,28 +1568,227 @@ st.html("""
 </div>
 """)
 
-st.html("""
-<div class="upload-panel">
-
-    <div class="panel-title">
-        Upload Runway Inspection Video
-    </div>
-
-</div>
-""")
-
-
-uploaded_file = st.file_uploader(
-    "Choose a video",
-    type=[
-        "mp4",
-        "mov",
-        "avi",
-        "mkv",
-    ],
-    help="Upload a runway/drone inspection video.",
+inspection_mode = st.radio(
+    "Inspection Mode",
+    ["Video Inspection", "Live Camera"],
+    horizontal=True
 )
 
+uploaded_file = None
+
+if inspection_mode == "Video Inspection":
+
+    st.html("""
+    <div class="upload-panel">
+
+        <div class="panel-title">
+            Upload Runway Inspection Video
+        </div>
+
+    </div>
+    """)
+
+    uploaded_file = st.file_uploader(
+        "Choose a video",
+        type=[
+            "mp4",
+            "mov",
+            "avi",
+            "mkv",
+        ],
+        help="Upload a runway/drone inspection video.",
+    )
+
+    # ============================================================
+# LIVE CAMERA DETECTION
+# ============================================================
+
+class LiveDetectionProcessor(VideoProcessorBase):
+
+    def __init__(self):
+
+        self.model = YOLO(
+            str(MODEL_PATH)
+        )
+
+        self.lock = threading.Lock()
+
+        self.counts = {
+            "crack": 0,
+            "debris": 0,
+            "water": 0,
+            "pavement_damage": 0
+        }
+
+    def recv(self, frame):
+
+        img = frame.to_ndarray(
+            format="bgr24"
+        )
+
+        # ----------------------------------------------------
+        # YOLO11n LIVE DETECTION
+        # ----------------------------------------------------
+
+        results = self.model.track(
+            img,
+            persist=True,
+            conf=LIVE_CAMERA_CONFIDENCE,
+            iou=IOU_THRESHOLD,
+            imgsz=640,
+            verbose=False
+        )
+
+        result = results[0]
+
+        # ----------------------------------------------------
+        # COUNT CURRENT FRAME
+        # ----------------------------------------------------
+
+        live_counts = {
+            "crack": 0,
+            "debris": 0,
+            "water": 0,
+            "pavement_damage": 0
+        }
+
+        if result.boxes is not None:
+
+            for i in range(
+                len(result.boxes)
+            ):
+
+                cls_id = int(
+                    result.boxes.cls[i].item()
+                )
+
+                if cls_id in CLASS_NAMES:
+
+                    class_name = CLASS_NAMES[
+                        cls_id
+                    ]
+
+                    live_counts[
+                        class_name
+                    ] += 1
+
+        with self.lock:
+
+            self.counts = live_counts
+
+        # ----------------------------------------------------
+        # DRAW DETECTIONS
+        # ----------------------------------------------------
+
+        annotated = result.plot(
+            conf=True,
+            labels=True,
+            boxes=True
+        )
+
+        # ----------------------------------------------------
+        # LIVE TITLE
+        # ----------------------------------------------------
+
+        cv2.putText(
+            annotated,
+            "RUNWAY.AI - LIVE DETECTION",
+            (20, 35),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.9,
+            (255, 255, 255),
+            2
+        )
+
+        # ----------------------------------------------------
+        # LIVE COUNTERS
+        # ----------------------------------------------------
+
+        y = 70
+
+        for name, count in live_counts.items():
+
+            text = f"{name.upper()}: {count}"
+
+            cv2.putText(
+                annotated,
+                text,
+                (20, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65,
+                (255, 255, 255),
+                2
+            )
+
+            y += 30
+
+        return av.VideoFrame.from_ndarray(
+            annotated,
+            format="bgr24"
+        )
+
+# ============================================================
+# LIVE CAMERA UI
+# ============================================================
+
+if inspection_mode == "Live Camera":
+
+    st.html("""
+    <div class="section-title">
+        Live Camera Inspection
+    </div>
+    """)
+
+    st.html("""
+    <div class="upload-panel">
+
+        <div class="panel-title">
+            Real-Time Runway Defect Detection
+        </div>
+
+        <p style="
+            color:#716D64;
+            font-size:13px;
+            line-height:1.6;
+        ">
+            Allow camera access to perform real-time
+            runway defect detection using YOLO11n.
+        </p>
+
+    </div>
+    """)
+
+    st.info(
+        "Click START and allow camera access "
+        "when your browser asks for permission."
+    )
+
+    webrtc_streamer(
+        key="runway-live-camera",
+
+        video_processor_factory=
+            LiveDetectionProcessor,
+
+         media_stream_constraints={
+                    "video": {
+                        "width": {
+                            "ideal": 1920,
+                            "min": 1280
+                        },
+                        "height": {
+                            "ideal": 1080,
+                            "min": 720
+                        },
+                        "frameRate": {
+                            "ideal": 30,
+                            "max": 30
+                        }
+                 },
+               "audio": False
+         },
+
+        async_processing=True
+    )
 
 # ============================================================
 # 10. PROCESS VIDEO
@@ -1634,7 +1846,6 @@ if uploaded_file is not None:
             / "inspection_report.pdf"
         )
 
-
         # ----------------------------------------------------
         # SAVE INPUT VIDEO
         # ----------------------------------------------------
@@ -1648,19 +1859,17 @@ if uploaded_file is not None:
                 uploaded_file.getbuffer()
             )
 
-
         # ----------------------------------------------------
         # LOAD MODEL
         # ----------------------------------------------------
 
         with st.spinner(
-            "Loading V4 AI model..."
+            "Loading YOLO11n AI model..."
         ):
 
             model = YOLO(
                 str(MODEL_PATH)
             )
-
 
         # ----------------------------------------------------
         # VIDEO INFO
@@ -1695,7 +1904,6 @@ if uploaded_file is not None:
             )
         )
 
-
         if width <= 0 or height <= 0:
 
             cap.release()
@@ -1705,7 +1913,6 @@ if uploaded_file is not None:
             )
 
             st.stop()
-
 
         # ----------------------------------------------------
         # OUTPUT VIDEO
@@ -1722,7 +1929,6 @@ if uploaded_file is not None:
             (width, height)
         )
 
-
         if not writer.isOpened():
 
             cap.release()
@@ -1732,7 +1938,6 @@ if uploaded_file is not None:
             )
 
             st.stop()
-
 
         # ----------------------------------------------------
         # TRACKING DATA
@@ -1759,9 +1964,7 @@ if uploaded_file is not None:
             "pavement_damage": 0.0,
         }
 
-
         processed_frames = 0
-
 
         # ----------------------------------------------------
         # PROGRESS
@@ -1772,7 +1975,6 @@ if uploaded_file is not None:
         )
 
         status_text = st.empty()
-
 
         # ----------------------------------------------------
         # PROCESS FRAME BY FRAME
@@ -1787,7 +1989,6 @@ if uploaded_file is not None:
 
             processed_frames += 1
 
-
             results = model.track(
                 frame,
                 persist=True,
@@ -1797,9 +1998,7 @@ if uploaded_file is not None:
                 verbose=False,
             )
 
-
             result = results[0]
-
 
             # ------------------------------------------------
             # DETECTIONS
@@ -1821,15 +2020,12 @@ if uploaded_file is not None:
                         boxes.conf[i].item()
                     )
 
-
                     if cls_id not in CLASS_NAMES:
                         continue
-
 
                     class_name = CLASS_NAMES[
                         cls_id
                     ]
-
 
                     max_confidence[
                         class_name
@@ -1839,7 +2035,6 @@ if uploaded_file is not None:
                         ],
                         confidence,
                     )
-
 
                     # ----------------------------------------
                     # TRACK ID
@@ -1852,7 +2047,6 @@ if uploaded_file is not None:
                         track_id = int(
                             boxes.id[i].item()
                         )
-
 
                     if track_id is not None:
 
@@ -1868,7 +2062,6 @@ if uploaded_file is not None:
                             class_name
                         ] += 1
 
-
             # ------------------------------------------------
             # ANNOTATED FRAME
             # ------------------------------------------------
@@ -1878,7 +2071,6 @@ if uploaded_file is not None:
                 labels=True,
                 boxes=True,
             )
-
 
             # Resize to original dimensions if necessary
 
@@ -1895,11 +2087,9 @@ if uploaded_file is not None:
                     )
                 )
 
-
             writer.write(
                 annotated
             )
-
 
             # ------------------------------------------------
             # PROGRESS
@@ -1924,7 +2114,6 @@ if uploaded_file is not None:
                     f"{percent * 100:.1f}%"
                 )
 
-
         # ----------------------------------------------------
         # RELEASE
         # ----------------------------------------------------
@@ -1934,7 +2123,6 @@ if uploaded_file is not None:
 
         progress.empty()
         status_text.empty()
-
 
         # ----------------------------------------------------
         # FINAL COUNTS
@@ -1958,11 +2146,9 @@ if uploaded_file is not None:
                 class_name
             ] = tracked + fallback
 
-
         total_defects = sum(
             final_counts.values()
         )
-
 
         # ----------------------------------------------------
         # SEVERITY
@@ -1987,7 +2173,6 @@ if uploaded_file is not None:
         else:
 
             severity = "CLEAR"
-
 
         # ----------------------------------------------------
         # RUNWAY STATUS
@@ -2015,7 +2200,6 @@ if uploaded_file is not None:
 
             runway_status = "CLEAR"
 
-
         # ----------------------------------------------------
         # SUMMARY
         # ----------------------------------------------------
@@ -2026,7 +2210,7 @@ if uploaded_file is not None:
                 "AI Drone Runway Inspection System",
 
             "model_version":
-                "V4",
+                 "YOLO11n",
 
             "video":
                 uploaded_file.name,
@@ -2069,7 +2253,6 @@ if uploaded_file is not None:
 
         }
 
-
         # ----------------------------------------------------
         # SAVE JSON SUMMARY
         # ----------------------------------------------------
@@ -2087,7 +2270,6 @@ if uploaded_file is not None:
                 default=str
             )
 
-
         # ----------------------------------------------------
         # RUNWAY HEALTH SCORE
         # ----------------------------------------------------
@@ -2098,7 +2280,6 @@ if uploaded_file is not None:
 
         summary["health_score"] = health_score
         summary["health_status"] = health_status
-
 
         # ----------------------------------------------------
         # GENERATE PDF
@@ -2133,11 +2314,9 @@ if uploaded_file is not None:
 
             pdf_path = None
 
-
         # ----------------------------------------------------
         # SAVE SESSION RESULT
         # ----------------------------------------------------
-
 
         # ----------------------------------------------------
         # SAVE SESSION RESULT
@@ -2161,8 +2340,6 @@ if uploaded_file is not None:
 
         }
 
-
-
         # Persist this inspection even after Streamlit restarts.
         history_pdf_path = pdf_path
 
@@ -2182,8 +2359,6 @@ if uploaded_file is not None:
         st.success(
             "Inspection completed successfully."
         )
-
-
 
 # ============================================================
 # 11. CURRENT INSPECTION RESULT
@@ -2206,7 +2381,6 @@ if "inspection_result" in st.session_state:
     pdf_file = result_data.get(
         "pdf"
     )
-
 
     defects = data.get(
         "unique_defects",
@@ -2263,7 +2437,6 @@ if "inspection_result" in st.session_state:
         {}
     )
 
-
     # ========================================================
     # RESULT TITLE
     # ========================================================
@@ -2274,7 +2447,6 @@ if "inspection_result" in st.session_state:
     </div>
     """)
 
-
     # ========================================================
     # METRICS
     # ========================================================
@@ -2282,7 +2454,6 @@ if "inspection_result" in st.session_state:
     c1, c2, c3, c4 = st.columns(
         4
     )
-
 
     with c1:
 
@@ -2300,7 +2471,6 @@ if "inspection_result" in st.session_state:
         </div>
         """)
 
-
     with c2:
 
         st.html(f"""
@@ -2317,7 +2487,6 @@ if "inspection_result" in st.session_state:
         </div>
         """)
 
-
     with c3:
 
         st.html(f"""
@@ -2333,7 +2502,6 @@ if "inspection_result" in st.session_state:
 
         </div>
         """)
-
 
     with c4:
 
@@ -2352,7 +2520,6 @@ if "inspection_result" in st.session_state:
         """)
 
 
-    
     # ========================================================
     # RUNWAY HEALTH
     # ========================================================
@@ -2406,7 +2573,6 @@ if "inspection_result" in st.session_state:
       gap="large"
      )
 
-
     # ========================================================
     # VIDEO
     # ========================================================
@@ -2419,19 +2585,16 @@ if "inspection_result" in st.session_state:
         </div>
         """)
 
-
         if result_video.exists():
 
             st.video(
                 str(result_video)
             )
 
-
             st.caption(
                 f"AI inspection result · "
                 f"{video_name}"
             )
-
 
             with open(
                 result_video,
@@ -2439,7 +2602,6 @@ if "inspection_result" in st.session_state:
             ) as file:
 
                 video_bytes = file.read()
-
 
             st.download_button(
                 label="DOWNLOAD RESULT VIDEO",
@@ -2457,7 +2619,6 @@ if "inspection_result" in st.session_state:
                 "Annotated result video not found."
             )
 
-
     # ========================================================
     # DEFECT ANALYSIS
     # ========================================================
@@ -2471,7 +2632,6 @@ if "inspection_result" in st.session_state:
                 This Video · Defect Analysis
             </div>
 
-
             <div class="defect-row">
 
                 <span class="defect-name">
@@ -2483,7 +2643,6 @@ if "inspection_result" in st.session_state:
                 </span>
 
             </div>
-
 
             <div class="defect-row">
 
@@ -2497,7 +2656,6 @@ if "inspection_result" in st.session_state:
 
             </div>
 
-
             <div class="defect-row">
 
                 <span class="defect-name">
@@ -2509,7 +2667,6 @@ if "inspection_result" in st.session_state:
                 </span>
 
             </div>
-
 
             <div class="defect-row">
 
@@ -2525,7 +2682,6 @@ if "inspection_result" in st.session_state:
 
         </div>
 
-
         <div class="status-box">
 
             <div class="status-label">
@@ -2539,7 +2695,6 @@ if "inspection_result" in st.session_state:
         </div>
         """)
 
-
     # ========================================================
     # INSPECTION DETAILS
     # ========================================================
@@ -2549,7 +2704,6 @@ if "inspection_result" in st.session_state:
         Inspection Details
     </div>
     """)
-
 
     st.html(f"""
     <div class="panel">
@@ -2566,7 +2720,6 @@ if "inspection_result" in st.session_state:
 
         </div>
 
-
         <div class="detail-row">
 
             <span class="detail-label">
@@ -2578,7 +2731,6 @@ if "inspection_result" in st.session_state:
             </span>
 
         </div>
-
 
         <div class="detail-row">
 
@@ -2592,7 +2744,6 @@ if "inspection_result" in st.session_state:
 
         </div>
 
-
         <div class="detail-row">
 
             <span class="detail-label">
@@ -2604,7 +2755,6 @@ if "inspection_result" in st.session_state:
             </span>
 
         </div>
-
 
         <div class="detail-row">
 
@@ -2618,7 +2768,6 @@ if "inspection_result" in st.session_state:
 
         </div>
 
-
         <div class="detail-row">
 
             <span class="detail-label">
@@ -2630,7 +2779,6 @@ if "inspection_result" in st.session_state:
             </span>
 
         </div>
-
 
         <div class="detail-row">
 
@@ -2646,7 +2794,6 @@ if "inspection_result" in st.session_state:
 
     </div>
     """)
-
 
     # ========================================================
     # PDF DOWNLOAD
@@ -2725,7 +2872,6 @@ if "inspection_result" in st.session_state:
             "Install ReportLab with: pip install reportlab"
         )
 
-
     # ========================================================
     # CONFIDENCE
     # ========================================================
@@ -2736,11 +2882,9 @@ if "inspection_result" in st.session_state:
     </div>
     """)
 
-
     conf1, conf2, conf3, conf4 = st.columns(
         4
     )
-
 
     confidence_items = [
 
@@ -2782,7 +2926,6 @@ if "inspection_result" in st.session_state:
 
     ]
 
-
     for column, name, value in confidence_items:
 
         percentage = max(
@@ -2792,7 +2935,6 @@ if "inspection_result" in st.session_state:
                 100
             )
         )
-
 
         with column:
 
@@ -2810,7 +2952,6 @@ if "inspection_result" in st.session_state:
                     </span>
 
                 </div>
-
 
                 <div class="confidence-track">
 
